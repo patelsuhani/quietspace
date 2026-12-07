@@ -14,9 +14,9 @@ Each anonymous user has one report per room. Reports are counted for 30 minutes,
 
 ## Experimental sensing and research
 
-The native app has opt-in microphone capture and the TensorFlow Lite YAMNet audio-event model. Raw audio stays in memory and is not saved or uploaded. Each sampled window produces results for four experimental baselines: RMS amplitude, peak amplitude, YAMNet speech score, and YAMNet event score. The selected result is shared with the room about every 30 seconds. These are exploratory heuristics, not calibrated decibel measurements or validated predictions of study-space comfort. All four baselines share the same input window; the YAMNet inference time is common to them, while the CSV classification duration covers all four together.
+The native app has opt-in microphone capture and the TensorFlow Lite YAMNet audio-event model. Raw audio stays in memory and is not saved or uploaded. Each sampled window produces results for four experimental baselines: RMS amplitude, peak amplitude, YAMNet speech score, and YAMNet event score. The selected result is sampled about every five seconds. A report is shared at most every 30 seconds when at least three recent samples are available and at least 60% agree; samples older than 35 seconds are discarded. This experimental temporal consensus is distinct from the older laptop experiment’s five-second window. These are exploratory heuristics, not calibrated decibel measurements or validated predictions of study-space comfort. All four baselines share the same input window; the YAMNet inference time is common to them, the CSV records the total classification duration and each baseline’s separate decision time. The two YAMNet baselines additionally share the separately recorded model inference cost; RMS and peak do not inherently require YAMNet.
 
-Research Mode can save observations locally when explicitly enabled. Each row includes the four outputs, an optional observer label, inference and combined classification times, battery level and state, app state, and input sample rate. No audio, room code, or account ID is logged. CSV exports are created in the app cache and shared only when the user chooses an action in the share sheet; local research observations remain in the app's document storage until the app data is removed. Battery percentages are coarse and cannot by themselves measure energy use or isolate the app's impact.
+Research Mode can save observations locally when explicitly enabled. Each row includes the four outputs, the selected baseline’s temporal consensus (blank if there is no agreement), an optional observer label, inference, combined and individual classification times, amplitude and YAMNet summary features, battery level and state, app state, and input sample rate. No audio, room code, or account ID is logged. CSV exports are created in the app cache and shared only when the user chooses an action in the share sheet; local research observations remain in the app's document storage until the app data is removed. Battery percentages are coarse and cannot by themselves measure energy use or isolate the app's impact.
 
 On iOS, Research Mode offers an opt-in experimental background setting that must be selected before starting the microphone. The iOS background recording capability is configured; actual streaming, JavaScript inference and network delivery in the background are subject to operating-system interruptions and require physical-device validation. Android background sensing is not enabled by the interface. Without the opt-in, sensing stops when the app leaves the foreground. Close the room or tap Stop sensing to end capture.
 
@@ -37,4 +37,15 @@ This feature requires a native development build: Expo Go does not include the T
    python3 scripts/research_summary.py /path/to/quietspace-research.csv --output results.svg
    ```
 
-The script reports the count and median YAMNet inference time, and compares outputs with any observer labels. It does not produce experimental conclusions until real device data is collected. For battery experiments, compare readings within the same session and use externally recorded idle controls. No multi-device, battery, or background experiment results are included in this repository.
+The script reports counts, median YAMNet and individual classifier times when available, and compares outputs with any observer labels. For new labeled exports, `python3 scripts/calibrate.py /path/to/quietspace-research.csv --test-session SESSION_ID` proposes thresholds for all four baselines using one session as a holdout; do not deploy them without independent device and environment validation. It does not produce experimental conclusions until real device data is collected. For battery experiments, compare readings within the same session and use externally recorded idle controls. No multi-device, battery, or background experiment results are included in this repository.
+
+### Summarize the existing baseline trial log
+
+The team's laptop baseline workbook export has a different format from the app's research CSV. Its descriptive results and data-quality flags can be reproduced with:
+
+```sh
+cd app
+python3 scripts/baseline_summary.py "/path/to/Baseline Trials.csv"
+```
+
+Those laptop trial summaries cannot calibrate the current iPhone/YAMNet classifiers because they do not contain the necessary per-window features. Calibration suggestions from new app exports are not applied automatically.

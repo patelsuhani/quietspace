@@ -26,6 +26,8 @@ print(f'Observations: {len(rows)}; sessions: {len(set(row.get("session", "") for
 if latencies:
     print(f'YAMNet median inference time: {median(latencies):.1f} ms (n={len(latencies)})')
 for name in algorithms:
+    times = [float(row[f'{name}_ms']) for row in rows if row.get(f'{name}_ms')]
+    if times: print(f'{name} median classifier time: {median(times):.3f} ms (n={len(times)})')
     matches = sum(row[name] == row['reference_label'] for row in labeled)
     print(f'{name}: {dict(counts[name])}' + (f'; observer agreement: {matches}/{len(labeled)} ({matches/len(labeled):.1%})' if labeled else '; no observer labels'))
 colors = {'quiet': '#558875', 'moderate': '#cc9c57', 'busy': '#bf7167'}
