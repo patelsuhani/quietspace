@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{room}/reports/{userId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null && request.auth.uid == userId
+        && room.matches('^[a-z0-9-]{1,40}$')
+        && request.resource.data.keys().hasOnly(['level', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['level', 'updatedAt'])
+        && request.resource.data.level in ['quiet', 'moderate', 'busy']
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}
