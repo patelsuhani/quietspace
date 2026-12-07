@@ -7,6 +7,7 @@ import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { authenticate, db } from '../lib/firebase';
 import { algorithmLabels, algorithms, aggregateRecent, benchmarkClassifiers, calibrationFeatures, Resampler, type Algorithm, type Level } from '../lib/classifiers';
 import { readRows, saveRows, shareCsv, type ResearchRow } from '../lib/research';
+import { preserveLegacyReport, saveHistory } from '../lib/reportHistory';
 
 const WINDOW = 15600;
 const SAMPLE_INTERVAL = 5000;
@@ -36,6 +37,7 @@ export default function Sensing({ room, research = false }: { room: string; rese
   const wasStreaming = useRef(false);
   const uid = useRef('');
   const session = useRef('');
+  const lastResult = useRef<Level | null>(null);
   const modelRef = useRef(model);
   const config = useRef({ algorithm, background, recordResearch, reference });
   useEffect(() => { modelRef.current = model; }, [model]);
@@ -72,6 +74,7 @@ export default function Sensing({ room, research = false }: { room: string; rese
         history.current.push({ level: outputs[selected], time: sampledAt });
         history.current = history.current.filter(item => sampledAt - item.time <= 35000).slice(-5);
         const aggregate = aggregateRecent(history.current, sampledAt);
+        if (aggregate) lastResult.current = aggregate;
         if (logEnabled) {
           let battery: number | null = null; let batteryState = 'unavailable';
           try { const power = await Battery.getPowerStateAsync(); battery = power.batteryLevel >= 0 ? power.batteryLevel : null; batteryState = String(power.batteryState); } catch { /* Battery data is optional. */ }
@@ -95,22 +98,32 @@ export default function Sensing({ room, research = false }: { room: string; rese
   }, [room]);
   const { stream, isStreaming } = useAudioStream({ sampleRate: 16000, channels: 1, encoding: 'float32', onBuffer });
   useEffect(() => { streamRef.current = stream; return () => { streamRef.current = null; }; }, [stream]);
+  const finishSession = useCallback(() => {
+    const result = lastResult.current;
+    lastResult.current = null;
+    if (session.current && result && uid.current) {
+      void saveHistory(room, uid.current, result).catch(() => {
+        if (mounted.current) setMessage('Could not save this session to room totals. Check your connection.');
+      });
+    }
+  }, [room]);
   useEffect(() => {
     if (wasStreaming.current && !isStreaming && running.current) {
-      running.current = false; session.current = ''; buffer.current = []; history.current = []; resampler.current.reset();
+      finishSession(); running.current = false; session.current = ''; buffer.current = []; history.current = []; resampler.current.reset();
       setMessage('Microphone stopped or was interrupted. Start sensing again.');
     }
     wasStreaming.current = isStreaming;
-  }, [isStreaming]);
+  }, [isStreaming, finishSession]);
   const stop = useCallback(() => {
+    finishSession();
     running.current = false; session.current = ''; buffer.current = []; history.current = []; historyAlgorithm.current = null; resampler.current.reset(); stream.stop();
     if (mounted.current) setMessage('Microphone is off.');
-  }, [stream]);
+  }, [stream, finishSession]);
   useEffect(() => {
     mounted.current = true;
     const sub = AppState.addEventListener('change', state => { if (state !== 'active' && running.current && !config.current.background) stop(); });
-    return () => { mounted.current = false; sub.remove(); running.current = false; session.current = ''; stream.stop(); };
-  }, [stop, stream]);
+    return () => { mounted.current = false; sub.remove(); finishSession(); running.current = false; session.current = ''; stream.stop(); };
+  }, [stop, stream, finishSession]);
   async function start() {
     if (model.state !== 'loaded') return;
     setBusy(true);
@@ -118,10 +131,11 @@ export default function Sensing({ room, research = false }: { room: string; rese
       const permission = await AudioModule.requestRecordingPermissionsAsync();
       if (!permission.granted) { setMessage('Microphone permission is needed to start sensing.'); return; }
       uid.current = (await authenticate()).uid;
+      await preserveLegacyReport(room, uid.current);
       if (!mounted.current || AppState.currentState !== 'active') return;
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, allowsBackgroundRecording: background });
       if (!mounted.current || AppState.currentState !== 'active') return;
-      lastSent.current = 0; lastSample.current = 0; history.current = []; historyAlgorithm.current = null; session.current = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; running.current = true;
+      lastSent.current = 0; lastSample.current = 0; history.current = []; historyAlgorithm.current = null; lastResult.current = null; session.current = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; running.current = true;
       await stream.start();
       if (!mounted.current || (!background && AppState.currentState !== 'active') || !running.current) { stream.stop(); return; }
       setMessage('Listening on device. Waiting for the first result…');

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { collection, doc, onSnapshot, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
+import { collection, doc, onSnapshot, serverTimestamp, Timestamp, writeBatch } from 'firebase/firestore';
 import { authenticate, configured, db } from '../lib/firebase';
+import { historyEntry, preserveLegacyReport } from '../lib/reportHistory';
 import Sensing from '../components/Sensing';
 
 type Level = 'quiet' | 'moderate' | 'busy';
-type Report = { level: Level; updatedAt: Timestamp | null };
+type Report = { level: Level; updatedAt: Timestamp | null; id: string };
 const levels: { id: Level; label: string; description: string; color: string }[] = [
   { id: 'quiet', label: 'Quiet', description: 'Easy to focus', color: '#4d806b' },
   { id: 'moderate', label: 'Moderate', description: 'Some conversation', color: '#b78342' },
@@ -17,6 +18,7 @@ export default function Home() {
   const [room, setRoom] = useState('');
   const [joined, setJoined] = useState('');
   const [reports, setReports] = useState<Report[]>([]);
+  const [history, setHistory] = useState<Report[]>([]);
   const [selected, setSelected] = useState<Level | null>(null);
   const [tab, setTab] = useState<'explore' | 'contribute' | 'research'>('explore');
   const [error, setError] = useState('');
@@ -26,14 +28,23 @@ export default function Home() {
   useEffect(() => {
     if (!joined || !db) return;
     return onSnapshot(collection(db, 'rooms', joined, 'reports'), snapshot => {
-      setReports(snapshot.docs.map(d => d.data() as Report)); setError('');
+      setReports(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Report))); setError('');
     }, () => setError('Could not load room updates. Check your connection and Firebase rules.'));
   }, [joined]);
+  useEffect(() => {
+    if (!joined || !db) return;
+    return onSnapshot(collection(db, 'rooms', joined, 'history'), snapshot => {
+      setHistory(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Report)));
+    }, () => setError('Could not load saved totals. Check your connection and Firebase rules.'));
+  }, [joined]);
   const active = useMemo(() => reports.filter(r => r.updatedAt && now - r.updatedAt.toMillis() < MAX_AGE && now >= r.updatedAt.toMillis() && levels.some(l => l.id === r.level)), [reports, now]);
-  const counts = levels.map(l => active.filter(r => r.level === l.id).length);
-  const max = Math.max(...counts);
-  const winners = levels.filter((_, i) => counts[i] === max);
+  const activeCounts = levels.map(l => active.filter(r => r.level === l.id).length);
+  const max = Math.max(...activeCounts);
+  const winners = levels.filter((_, i) => activeCounts[i] === max);
   const consensus = active.length && winners.length === 1 ? winners[0] : null;
+  // Existing reports without history are retained as one legacy contribution.
+  const totals = [...history, ...reports.filter(r => !history.some(entry => entry.id.startsWith(`${r.id}_`)))];
+  const counts = levels.map(l => totals.filter(r => r.level === l.id).length);
   async function join() {
     const id = room.trim().toLowerCase();
     if (!/^[a-z0-9-]{1,40}$/.test(id)) { setError('Use 1–40 letters, numbers, or hyphens for the room code.'); return; }
@@ -47,7 +58,11 @@ export default function Home() {
     setLoading(true); setError('');
     try {
       const user = await authenticate();
-      await setDoc(doc(db, 'rooms', joined, 'reports', user.uid), { level: selected, updatedAt: serverTimestamp() });
+      await preserveLegacyReport(joined, user.uid);
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', joined, 'reports', user.uid), { level: selected, updatedAt: serverTimestamp() });
+      batch.set(historyEntry(joined, user.uid), { level: selected, updatedAt: serverTimestamp() });
+      await batch.commit();
       setTab('explore');
     } catch { setError('Could not share your update. Please try again.'); }
     finally { setLoading(false); }
@@ -59,9 +74,9 @@ export default function Home() {
     <Text style={s.intro}>{joined ? 'A shared picture of the room, shaped by people there.' : 'Check in with your community and see how a space feels right now.'}</Text>
     {!configured && <View style={s.notice}><Text style={s.noticeText}>Firebase setup is needed before rooms can connect. See the project README.</Text></View>}
     {!joined ? <View style={s.card}><Text style={s.cardTitle}>Enter a room</Text><Text style={s.body}>Use the room code shared by your group.</Text><TextInput accessibilityLabel="Room code" autoCapitalize="none" autoCorrect={false} value={room} onChangeText={setRoom} placeholder="e.g. library-east" placeholderTextColor="#999e96" style={s.input} onSubmitEditing={join}/><Pressable accessibilityRole="button" onPress={join} disabled={loading || !configured} style={[s.button, (!configured || loading) && s.disabled]}><Text style={s.buttonText}>{loading ? 'Connecting…' : 'Explore room  →'}</Text></Pressable></View> : <>
-      <View style={s.roomRow}><View><Text style={s.smallLabel}>CURRENT ROOM</Text><Text style={s.roomName}>{joined}</Text></View><Pressable accessibilityRole="button" onPress={() => { setJoined(''); setReports([]); setError(''); }}><Text style={s.link}>Change room</Text></Pressable></View>
+      <View style={s.roomRow}><View><Text style={s.smallLabel}>CURRENT ROOM</Text><Text style={s.roomName}>{joined}</Text></View><Pressable accessibilityRole="button" onPress={() => { setJoined(''); setReports([]); setHistory([]); setError(''); }}><Text style={s.link}>Change room</Text></Pressable></View>
       <View style={s.tabs}>{(['explore', 'contribute', 'research'] as const).map(t => <Pressable key={t} accessibilityRole="tab" accessibilityState={{ selected: tab === t }} onPress={() => setTab(t)} style={[s.tab, tab === t && s.tabActive]}><Text style={[s.tabText, tab === t && s.tabTextActive]}>{t === 'explore' ? 'Explore' : t === 'contribute' ? 'Contribute' : 'Research'}</Text></Pressable>)}</View>
-      {tab === 'explore' ? <View style={s.card}><Text style={s.smallLabel}>ROOM CONSENSUS</Text><View style={s.statusRow}><View style={[s.dot, { backgroundColor: consensus?.color ?? '#a6aea3' }]}/><Text style={s.status}>{consensus?.label ?? (active.length ? 'Mixed' : 'No recent updates')}</Text></View><Text style={s.body}>{active.length ? `${active.length} ${active.length === 1 ? 'person' : 'people'} shared in the last 30 minutes.` : 'Be the first to share how this room feels.'}</Text><View style={s.divider}/>{levels.map((l, i) => <View style={s.countRow} key={l.id}><View style={[s.miniDot, {backgroundColor: l.color}]}/><Text style={s.countLabel}>{l.label}</Text><Text style={s.count}>{counts[i]}</Text></View>)}<Pressable accessibilityRole="button" onPress={() => setTab('contribute')} style={s.secondary}><Text style={s.secondaryText}>Share an update  →</Text></Pressable></View> : tab === 'contribute' ? <View style={s.card}><Text style={s.cardTitle}>How does it feel?</Text><Text style={s.body}>Choose the condition that best describes the room right now.</Text>{levels.map(l => <Pressable accessibilityRole="radio" accessibilityState={{checked: selected === l.id}} key={l.id} onPress={() => setSelected(l.id)} style={[s.option, selected === l.id && s.optionSelected]}><View style={[s.dot, {backgroundColor: l.color}]}/><View style={s.optionText}><Text style={s.optionTitle}>{l.label}</Text><Text style={s.optionSub}>{l.description}</Text></View><Text style={s.radio}>{selected === l.id ? '●' : '○'}</Text></Pressable>)}<Pressable accessibilityRole="button" onPress={share} disabled={!selected || loading} style={[s.button, (!selected || loading) && s.disabled]}><Text style={s.buttonText}>{loading ? 'Sharing…' : 'Share with room  →'}</Text></Pressable><Text style={s.privacy}>Your selection is shared anonymously. No audio is sent.</Text></View> : null}
+      {tab === 'explore' ? <View style={s.card}><Text style={s.smallLabel}>ROOM CONSENSUS</Text><View style={s.statusRow}><View style={[s.dot, { backgroundColor: consensus?.color ?? '#a6aea3' }]}/><Text style={s.status}>{consensus?.label ?? (active.length ? 'Mixed' : 'No recent updates')}</Text></View><Text style={s.body}>{active.length ? `${active.length} ${active.length === 1 ? 'person' : 'people'} shared in the last 30 minutes.` : 'Be the first to share how this room feels.'}</Text><View style={s.divider}/><Text style={s.smallLabel}>ALL-TIME CONTRIBUTIONS</Text><Text style={s.body}>Survey responses and completed sensing sessions.</Text>{levels.map((l, i) => <View style={s.countRow} key={l.id}><View style={[s.miniDot, {backgroundColor: l.color}]}/><Text style={s.countLabel}>{l.label}</Text><Text style={s.count}>{counts[i]}</Text></View>)}<Pressable accessibilityRole="button" onPress={() => setTab('contribute')} style={s.secondary}><Text style={s.secondaryText}>Share an update  →</Text></Pressable></View> : tab === 'contribute' ? <View style={s.card}><Text style={s.cardTitle}>How does it feel?</Text><Text style={s.body}>Choose the condition that best describes the room right now.</Text>{levels.map(l => <Pressable accessibilityRole="radio" accessibilityState={{checked: selected === l.id}} key={l.id} onPress={() => setSelected(l.id)} style={[s.option, selected === l.id && s.optionSelected]}><View style={[s.dot, {backgroundColor: l.color}]}/><View style={s.optionText}><Text style={s.optionTitle}>{l.label}</Text><Text style={s.optionSub}>{l.description}</Text></View><Text style={s.radio}>{selected === l.id ? '●' : '○'}</Text></Pressable>)}<Pressable accessibilityRole="button" onPress={share} disabled={!selected || loading} style={[s.button, (!selected || loading) && s.disabled]}><Text style={s.buttonText}>{loading ? 'Sharing…' : 'Share with room  →'}</Text></Pressable><Text style={s.privacy}>Your selection is shared anonymously. No audio is sent.</Text></View> : null}
       <Sensing room={joined} research={tab === 'research'}/>
     </>}
     {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}{loading && <ActivityIndicator color="#426f5d" style={{marginTop: 12}}/>}

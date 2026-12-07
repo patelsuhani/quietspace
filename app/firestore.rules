@@ -11,5 +11,16 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
+    match /rooms/{room}/history/{entryId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && room.matches('^[a-z0-9-]{1,40}$')
+        && entryId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_]+$')
+        && request.resource.data.keys().hasOnly(['level', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['level', 'updatedAt'])
+        && request.resource.data.level in ['quiet', 'moderate', 'busy']
+        && request.resource.data.updatedAt == request.time;
+      allow update, delete: if false;
+    }
   }
 }
