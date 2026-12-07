@@ -1,0 +1,25 @@
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import type { Algorithm, Classification } from './classifiers';
+
+export type ResearchRow = { time: string; session: string; selected: Algorithm; classifications: Classification; inferenceMs: number; classificationMs: number; battery: number | null; batteryState: string; appState: string; sampleRate: number; reference: string };
+const file = () => new File(Paths.document, 'quietspace-research.json');
+export function readRows(): ResearchRow[] {
+  const source = file();
+  if (!source.exists) return [];
+  const data: unknown = JSON.parse(source.textSync());
+  if (!Array.isArray(data)) throw new Error('Research data is invalid');
+  return data as ResearchRow[];
+}
+export function saveRows(rows: ResearchRow[]) { file().write(JSON.stringify(rows)); }
+export function toCsv(rows: ResearchRow[]): string {
+  const header = ['time','session','selected','rms','peak','speech','events','inference_ms','classification_ms','battery_level','battery_state','app_state','input_sample_rate','reference_label'];
+  const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  return [header.join(','), ...rows.map(r => [r.time,r.session,r.selected,r.classifications.rms,r.classifications.peak,r.classifications.speech,r.classifications.events,r.inferenceMs,r.classificationMs,r.battery,r.batteryState,r.appState,r.sampleRate,r.reference].map(quote).join(','))].join('\r\n') + '\r\n';
+}
+export async function shareCsv(rows: ResearchRow[]) {
+  if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is unavailable on this device');
+  const output = new File(Paths.cache, 'quietspace-research.csv');
+  output.write(toCsv(rows));
+  await Sharing.shareAsync(output.uri, { mimeType: 'text/csv', dialogTitle: 'Export research data', UTI: 'public.comma-separated-values-text' });
+}

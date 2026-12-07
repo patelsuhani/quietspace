@@ -12,8 +12,29 @@ A cross-platform quiet study space indicator. The current app lets people join a
 
 Each anonymous user has one report per room. Reports are counted for 30 minutes, with ties shown as mixed. Old reports remain stored but are excluded from the display; configure Firestore TTL or a server cleanup policy for production. Anonymous accounts are session-scoped on native platforms in this initial implementation. Firebase configuration, deployed rules, and multi-device behavior must be verified against the team's actual project.
 
-## Experimental sound sensing
+## Experimental sensing and research
 
-The native app includes an opt-in foreground microphone stream and the TensorFlow Lite YAMNet audio-event model. The stream remains in memory; the app does not save or upload audio. About every 30 seconds it shares a provisional room condition derived from YAMNet event scores. The thresholds are heuristics, not validated measurements of study-space comfort. Sensing stops when the app leaves the foreground or the room is closed. The existing manual reporting option remains available.
+The native app has opt-in microphone capture and the TensorFlow Lite YAMNet audio-event model. Raw audio stays in memory and is not saved or uploaded. Each sampled window produces results for four experimental baselines: RMS amplitude, peak amplitude, YAMNet speech score, and YAMNet event score. The selected result is shared with the room about every 30 seconds. These are exploratory heuristics, not calibrated decibel measurements or validated predictions of study-space comfort. All four baselines share the same input window; the YAMNet inference time is common to them, while the CSV classification duration covers all four together.
 
-This feature requires a new native development build: Expo Go does not contain the TensorFlow Lite native module. Generate native files and install dependencies with `npx expo prebuild --platform ios`, then use `npx expo run:ios --device` with Xcode signing configured. The iOS build and microphone inference still require verification on a physical device; background sensing has not been implemented. The bundled [YAMNet model](https://github.com/tensorflow/tflite-support/tree/master/tensorflow_lite_support/metadata/python/tests/testdata/audio_classifier) is supplied by TensorFlow under its Apache 2.0 license.
+Research Mode can save observations locally when explicitly enabled. Each row includes the four outputs, an optional observer label, inference and combined classification times, battery level and state, app state, and input sample rate. No audio, room code, or account ID is logged. CSV exports are created in the app cache and shared only when the user chooses an action in the share sheet; local research observations remain in the app's document storage until the app data is removed. Battery percentages are coarse and cannot by themselves measure energy use or isolate the app's impact.
+
+On iOS, Research Mode offers an opt-in experimental background setting that must be selected before starting the microphone. The iOS background recording capability is configured; actual streaming, JavaScript inference and network delivery in the background are subject to operating-system interruptions and require physical-device validation. Android background sensing is not enabled by the interface. Without the opt-in, sensing stops when the app leaves the foreground. Close the room or tap Stop sensing to end capture.
+
+### Build and run
+
+This feature requires a native development build: Expo Go does not include the TensorFlow Lite module. After installing dependencies, regenerate the iOS native project if needed and run `npx expo run:ios --device` with Xcode signing configured. Native dependencies changed, so an existing development build must be rebuilt. Run `npx expo start --dev-client` for subsequent sessions. The YAMNet model and labels are from the [TensorFlow Lite Support repository](https://github.com/tensorflow/tflite-support/tree/master/tensorflow_lite_support/metadata/python/tests/testdata/audio_classifier), under the Apache 2.0 license.
+
+### Suggested experiment
+
+1. On each physical phone, join the same room. In Research Mode select a baseline, enable observation logging, and optionally set an observer label. Start sensing in Explore or Contribute. Change the observer label when the environment changes. Confirm that another device sees the selected result; note when it appears.
+2. Capture multiple labeled windows in quiet, moderate and busy settings. Repeat conditions and devices, record the environment and any interruptions separately, and export CSV files through Research Mode. Use representative data to calibrate thresholds; observer labels are subjective and should not be treated as ground truth without an agreed protocol.
+3. For background testing on iOS, enable the background option before starting, lock the device for a measured interval, then return and export. Inspect timestamps, `app_state`, and the other phone's updates for gaps. The setting requests background capture; it does not guarantee uninterrupted inference or delivery.
+4. For a battery comparison, collect long sessions with logging enabled under matched conditions, once with sensing and once with an appropriate idle baseline. Note start and end times, battery state, charging, screen brightness, network conditions and device model. The current logger only records while sensing; record idle control readings separately. Battery readings are approximate and should not be presented as power measurements.
+5. On a Mac, summarize each exported CSV and create an SVG chart:
+
+   ```sh
+   cd app
+   python3 scripts/research_summary.py /path/to/quietspace-research.csv --output results.svg
+   ```
+
+The script reports the count and median YAMNet inference time, and compares outputs with any observer labels. It does not produce experimental conclusions until real device data is collected. For battery experiments, compare readings within the same session and use externally recorded idle controls. No multi-device, battery, or background experiment results are included in this repository.

@@ -1,81 +1,86 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AudioModule, setAudioModeAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
+import * as Battery from 'expo-battery';
 import { useTensorflowModel } from 'react-native-fast-tflite';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { authenticate, db } from '../lib/firebase';
+import { algorithmLabels, algorithms, classifyWindow, Resampler, type Algorithm, type Level } from '../lib/classifiers';
+import { readRows, saveRows, shareCsv, type ResearchRow } from '../lib/research';
 
-type Level = 'quiet' | 'moderate' | 'busy';
 const WINDOW = 15600;
 const INTERVAL = 30000;
-
-// Provisional mapping: YAMNet detects sound events, not study-space comfort.
-function classify(scores: Float32Array): Level {
-  const loud = Math.max(...Array.from(scores.slice(6, 12)), ...Array.from(scores.slice(61, 67)));
-  const speech = Math.max(scores[0], scores[2], scores[63], scores[64], scores[65]);
-  return loud >= 0.4 ? 'busy' : speech >= 0.3 ? 'moderate' : 'quiet';
-}
-
-export default function Sensing({ room }: { room: string }) {
-  // Metro resolves bundled model assets with require.
+export default function Sensing({ room, research = false }: { room: string; research?: boolean }) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const model = useTensorflowModel(require('../../assets/yamnet.tflite'), []);
   const [message, setMessage] = useState('Microphone is off.');
   const [busy, setBusy] = useState(false);
+  const [algorithm, setAlgorithm] = useState<Algorithm>('events');
+  const [reference, setReference] = useState<Level | 'unlabeled'>('unlabeled');
+  const [background, setBackground] = useState(false);
+  const [recordResearch, setRecordResearch] = useState(false);
+  const [count, setCount] = useState(() => { try { return readRows().length; } catch { return 0; } });
+  const [researchMessage, setResearchMessage] = useState('');
   const running = useRef(false);
   const mounted = useRef(true);
   const buffer = useRef<number[]>([]);
+  const resampler = useRef(new Resampler());
   const lastSent = useRef(0);
   const inferring = useRef(false);
   const uid = useRef('');
+  const session = useRef('');
   const modelRef = useRef(model);
+  const config = useRef({ algorithm, background, recordResearch, reference });
   useEffect(() => { modelRef.current = model; }, [model]);
+  useEffect(() => { config.current = { algorithm, background, recordResearch, reference }; }, [algorithm, background, recordResearch, reference]);
   const onBuffer = useCallback((chunk: AudioStreamBuffer) => {
-    if (!running.current || inferring.current || !chunk.sampleRate || !chunk.channels) return;
-    const input = new Float32Array(chunk.data);
-    const step = chunk.sampleRate / 16000;
-    // Sample each buffer at 16 kHz and mix channels to mono.
-    for (let i = 0; i < input.length / chunk.channels; i += step) {
-      const frame = Math.floor(i) * chunk.channels;
-      let value = 0;
-      for (let c = 0; c < chunk.channels; c++) value += input[frame + c] || 0;
-      buffer.current.push(value / chunk.channels);
-    }
-    if (buffer.current.length < WINDOW || Date.now() - lastSent.current < INTERVAL) {
-      if (buffer.current.length > WINDOW * 2) buffer.current = buffer.current.slice(-WINDOW);
-      return;
-    }
+    if (!running.current || !chunk.sampleRate || !chunk.channels) return;
+    try {
+      buffer.current.push(...resampler.current.push(new Float32Array(chunk.data), chunk.sampleRate, chunk.channels));
+    } catch { setMessage('Unsupported audio input. Stop and retry.'); return; }
+    if (buffer.current.length > WINDOW * 2) buffer.current = buffer.current.slice(-WINDOW);
+    if (inferring.current || buffer.current.length < WINDOW || Date.now() - lastSent.current < INTERVAL) return;
     const state = modelRef.current;
     if (state.state !== 'loaded' || !db) return;
     const samples = Float32Array.from(buffer.current.slice(-WINDOW));
-    buffer.current = [];
-    inferring.current = true;
-    lastSent.current = Date.now();
+    buffer.current = []; inferring.current = true; lastSent.current = Date.now();
+    const selected = config.current.algorithm;
+    const logEnabled = config.current.recordResearch;
+    const reference = config.current.reference;
+    const sessionId = session.current;
+    const observedState = AppState.currentState ?? 'unknown';
     void (async () => {
       try {
+        const startTime = performance.now();
         const result = await state.model.run([samples.buffer]);
-        const scores = new Float32Array(result[0]);
-        if (scores.length !== 521) throw new Error('Unexpected model output');
-        const level = classify(scores);
-        if (!running.current) return;
-        await setDoc(doc(db, 'rooms', room, 'reports', uid.current), { level, updatedAt: serverTimestamp() });
-        if (running.current) setMessage(`Last shared: ${level}. Updating about every 30 seconds.`);
-      } catch {
-        if (running.current) setMessage('Could not classify or share audio. Stop and try again.');
-      } finally { inferring.current = false; }
+        const inferenceMs = performance.now() - startTime;
+        const classifyStart = performance.now();
+        const outputs = classifyWindow(samples, new Float32Array(result[0]));
+        const classificationMs = performance.now() - classifyStart;
+        if (!running.current || session.current !== sessionId) return;
+        if (logEnabled) {
+          let battery: number | null = null; let batteryState = 'unavailable';
+          try { const power = await Battery.getPowerStateAsync(); battery = power.batteryLevel >= 0 ? power.batteryLevel : null; batteryState = String(power.batteryState); } catch { /* Battery data is optional. */ }
+          const row: ResearchRow = { time: new Date().toISOString(), session: sessionId, selected, classifications: outputs, inferenceMs, classificationMs, battery, batteryState, appState: observedState, sampleRate: chunk.sampleRate, reference };
+          try { const rows = readRows(); rows.push(row); saveRows(rows); if (mounted.current) setCount(rows.length); }
+          catch { if (mounted.current) setResearchMessage('Research data could not be saved.'); }
+        }
+        if (!running.current || session.current !== sessionId) return;
+        await setDoc(doc(db, 'rooms', room, 'reports', uid.current), { level: outputs[selected], updatedAt: serverTimestamp() });
+        if (running.current && mounted.current) setMessage(`Last shared: ${outputs[selected]}. Updating about every 30 seconds.`);
+      } catch { if (running.current && mounted.current) setMessage('Could not classify or share audio. Stop and try again.'); }
+      finally { inferring.current = false; }
     })();
   }, [room]);
   const { stream, isStreaming } = useAudioStream({ sampleRate: 16000, channels: 1, encoding: 'float32', onBuffer });
   const stop = useCallback(() => {
-    running.current = false;
-    buffer.current = [];
-    stream.stop();
-    setMessage('Microphone is off.');
+    running.current = false; session.current = ''; buffer.current = []; resampler.current.reset(); stream.stop();
+    if (mounted.current) setMessage('Microphone is off.');
   }, [stream]);
   useEffect(() => {
     mounted.current = true;
-    const sub = AppState.addEventListener('change', state => { if (state !== 'active' && running.current) stop(); });
-    return () => { mounted.current = false; sub.remove(); running.current = false; stream.stop(); };
+    const sub = AppState.addEventListener('change', state => { if (state !== 'active' && running.current && !config.current.background) stop(); });
+    return () => { mounted.current = false; sub.remove(); running.current = false; session.current = ''; stream.stop(); };
   }, [stop, stream]);
   async function start() {
     if (model.state !== 'loaded') return;
@@ -85,16 +90,27 @@ export default function Sensing({ room }: { room: string }) {
       if (!permission.granted) { setMessage('Microphone permission is needed to start sensing.'); return; }
       uid.current = (await authenticate()).uid;
       if (!mounted.current || AppState.currentState !== 'active') return;
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, allowsBackgroundRecording: background });
       if (!mounted.current || AppState.currentState !== 'active') return;
-      lastSent.current = 0;
-      running.current = true;
+      lastSent.current = 0; session.current = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; running.current = true;
       await stream.start();
-      if (!mounted.current || AppState.currentState !== 'active' || !running.current) { stream.stop(); return; }
+      if (!mounted.current || (!background && AppState.currentState !== 'active') || !running.current) { stream.stop(); return; }
       setMessage('Listening on device. Waiting for the first result…');
     } catch { running.current = false; setMessage('Could not start the microphone. Check permissions and try again.'); }
-    finally { setBusy(false); }
+    finally { if (mounted.current) setBusy(false); }
   }
-  return <View style={styles.box}><Text style={styles.title}>Automatic sensing</Text><Text style={styles.body}>With your permission, QuietSpace listens and classifies sound on this device. It shares only the room condition, not audio. Sensing stops when the app leaves the foreground.</Text><Text style={styles.status}>{model.state === 'loading' ? 'Loading sound model…' : model.state === 'error' ? 'Could not load the sound model.' : message}</Text><Pressable accessibilityRole="button" onPress={isStreaming ? stop : start} disabled={busy || model.state !== 'loaded'} style={[styles.button, (busy || model.state !== 'loaded') && { opacity: 0.5 }]}><Text style={styles.buttonText}>{isStreaming ? 'Stop sensing' : 'Start sensing'}</Text></Pressable></View>;
+  async function exportData() { try { const rows = readRows(); if (!rows.length) { setResearchMessage('No research observations to export yet.'); return; } await shareCsv(rows); setResearchMessage('Export opened.'); } catch { setResearchMessage('Could not export research data.'); } }
+  return <View style={styles.box}><Text style={styles.title}>{research ? 'Research mode' : 'Automatic sensing'}</Text>
+    {!research ? <><Text style={styles.body}>With your permission, audio is analyzed on this device. Only the condition is shared. {background ? 'Background sensing is enabled for this session; iOS may interrupt it.' : 'Sensing stops when the app leaves the foreground.'}</Text><Text style={styles.status}>{model.state === 'loading' ? 'Loading sound model…' : model.state === 'error' ? 'Could not load the sound model.' : message}</Text><Pressable accessibilityRole="button" onPress={isStreaming ? stop : start} disabled={busy || model.state !== 'loaded'} style={[styles.button, (busy || model.state !== 'loaded') && styles.disabled]}><Text style={styles.buttonText}>{isStreaming ? 'Stop sensing' : 'Start sensing'}</Text></Pressable></> : <>
+      <Text style={styles.body}>Four exploratory baselines evaluate the same audio window. Thresholds are not calibrated. Only the selected baseline is shared with the room.</Text>
+      {algorithms.map(a => <Pressable accessibilityRole="radio" accessibilityState={{checked: algorithm === a}} key={a} onPress={() => setAlgorithm(a)} style={styles.row}><Text style={styles.body}>{algorithm === a ? '●' : '○'}  {algorithmLabels[a]}</Text></Pressable>)}
+      <Text style={styles.body}>Optional observer label for upcoming samples:</Text>
+      {(['unlabeled', 'quiet', 'moderate', 'busy'] as const).map(label => <Pressable accessibilityRole="radio" accessibilityState={{checked: reference === label}} key={label} onPress={() => setReference(label)} style={styles.row}><Text style={styles.body}>{reference === label ? '●' : '○'}  {label}</Text></Pressable>)}
+      <Pressable accessibilityRole="switch" accessibilityState={{checked: recordResearch}} onPress={() => setRecordResearch(!recordResearch)} style={styles.row}><Text style={styles.body}>{recordResearch ? '☑' : '☐'}  Save research observations on this device</Text></Pressable>
+      {Platform.OS === 'ios' && <Pressable accessibilityRole="switch" accessibilityState={{checked: background, disabled: isStreaming || busy}} disabled={isStreaming || busy} onPress={() => setBackground(!background)} style={styles.row}><Text style={styles.body}>{background ? '☑' : '☐'}  Allow experimental background sensing (set before starting)</Text></Pressable>}
+      <Text style={styles.body}>{count} saved observations. CSV contains timestamps, classifier results, inference duration, battery state and app state; no audio or room code.</Text>
+      <Pressable accessibilityRole="button" onPress={exportData} style={styles.button}><Text style={styles.buttonText}>Export CSV</Text></Pressable>
+      {!!researchMessage && <Text accessibilityRole="alert" style={styles.status}>{researchMessage}</Text>}
+    </>}</View>;
 }
-const styles = StyleSheet.create({box:{marginTop:24,borderTopWidth:1,borderColor:'#edf0eb',paddingTop:20},title:{fontSize:17,fontWeight:'700',color:'#293f34'},body:{fontSize:13,lineHeight:20,color:'#748074',marginTop:8},status:{fontSize:13,lineHeight:20,color:'#426f55',marginVertical:12},button:{borderWidth:1,borderColor:'#aac4ad',borderRadius:12,padding:14,alignItems:'center'},buttonText:{color:'#355e4b',fontWeight:'700'}});
+const styles = StyleSheet.create({box:{marginTop:24,borderTopWidth:1,borderColor:'#edf0eb',paddingTop:20},title:{fontSize:17,fontWeight:'700',color:'#293f34'},body:{fontSize:13,lineHeight:20,color:'#748074',marginTop:8},status:{fontSize:13,lineHeight:20,color:'#426f55',marginVertical:12},button:{borderWidth:1,borderColor:'#aac4ad',borderRadius:12,padding:14,alignItems:'center',marginTop:12},buttonText:{color:'#355e4b',fontWeight:'700'},disabled:{opacity:0.5},row:{paddingVertical:5}});

@@ -27,10 +27,12 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow QuietSpace to assess sound levels on this device."
+          "microphonePermission": "Allow QuietSpace to assess sound levels on this device.",
+          "enableBackgroundRecording": true
         }
       ],
-      "react-native-fast-tflite"
+      "react-native-fast-tflite",
+      "expo-sharing"
     ]
   }
 }
