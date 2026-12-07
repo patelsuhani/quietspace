@@ -8,7 +8,7 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.anonymous.app"
+      "bundleIdentifier": "com.anikabasu.quietspace1defc"
     },
     "android": {
       "adaptiveIcon": {
@@ -23,7 +23,14 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-router"
+      "expo-router",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow QuietSpace to assess sound levels on this device."
+        }
+      ],
+      "react-native-fast-tflite"
     ]
   }
 }
