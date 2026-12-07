@@ -64,7 +64,12 @@ export default function Home() {
       batch.set(historyEntry(joined, user.uid), { level: selected, updatedAt: serverTimestamp() });
       await batch.commit();
       setTab('explore');
-    } catch { setError('Could not share your update. Please try again.'); }
+    } catch (cause) {
+      const code = typeof cause === 'object' && cause !== null && 'code' in cause ? String(cause.code) : '';
+      setError(code === 'permission-denied'
+        ? 'Could not share: Firebase denied access. Deploy the updated Firestore rules and try again.'
+        : 'Could not share your update. Check your connection and try again.');
+    }
     finally { setLoading(false); }
   }
   return <SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
