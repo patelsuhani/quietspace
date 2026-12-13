@@ -1,26 +1,45 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /rooms/{room}/reports/{userId} {
-      allow read: if request.auth != null;
-      allow create, update: if request.auth != null && request.auth.uid == userId
-        && room.matches('^[a-z0-9-]{1,40}$')
-        && request.resource.data.keys().hasOnly(['level', 'updatedAt'])
-        && request.resource.data.keys().hasAll(['level', 'updatedAt'])
-        && request.resource.data.level in ['quiet', 'moderate', 'busy']
-        && request.resource.data.updatedAt == request.time;
-      allow delete: if request.auth != null && request.auth.uid == userId;
+    function level(value) { return value in ['quiet', 'moderate', 'busy']; }
+    function fraction(value) { return value is number && value >= 0 && value <= 1; }
+    function profile(value) {
+      return value is map && value.keys().hasOnly(['frequencies','dbfs','windowCount'])
+        && value.keys().hasAll(['frequencies','dbfs','windowCount'])
+        && value.dbfs is number && value.dbfs >= -100 && value.dbfs <= 0
+        && value.windowCount is int && value.windowCount >= 3 && value.windowCount <= 5
+        && value.frequencies is map
+        && value.frequencies.keys().hasOnly(['conversation','ventilation','traffic','study','music','disturbance'])
+        && value.frequencies.keys().hasAll(['conversation','ventilation','traffic','study','music','disturbance'])
+        && fraction(value.frequencies.conversation) && fraction(value.frequencies.ventilation)
+        && fraction(value.frequencies.traffic) && fraction(value.frequencies.study)
+        && fraction(value.frequencies.music) && fraction(value.frequencies.disturbance);
     }
-    match /rooms/{room}/history/{entryId} {
+    match /rooms/{room}/liveReports/{reportId} {
+      // Classroom prototype: room codes are discovery keys, not access control.
       allow read: if request.auth != null;
-      allow create: if request.auth != null
-        && room.matches('^[a-z0-9-]{1,40}$')
-        && entryId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_]+$')
-        && request.resource.data.keys().hasOnly(['level', 'updatedAt'])
-        && request.resource.data.keys().hasAll(['level', 'updatedAt'])
-        && request.resource.data.level in ['quiet', 'moderate', 'busy']
-        && request.resource.data.updatedAt == request.time;
-      allow update, delete: if false;
+      allow create, update: if request.auth != null && room.matches('^[a-z0-9-]{1,40}$')
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.expireAt is timestamp && request.resource.data.expireAt > request.time
+        && (
+          (reportId == request.auth.uid + '_manual'
+            && request.resource.data.keys().hasOnly(['source','level','updatedAt','expireAt'])
+            && request.resource.data.keys().hasAll(['source','level','updatedAt','expireAt'])
+            && request.resource.data.source == 'manual' && level(request.resource.data.level)
+            && request.resource.data.expireAt <= request.time + duration.value(930, 's'))
+          ||
+          (reportId == request.auth.uid + '_automatic'
+            && request.resource.data.keys().hasOnly(['source','level','profile','updatedAt','expireAt'])
+            && request.resource.data.keys().hasAll(['source','level','profile','updatedAt','expireAt'])
+            && request.resource.data.source == 'automatic'
+            && (request.resource.data.level == null || level(request.resource.data.level))
+            && profile(request.resource.data.profile)
+            && request.resource.data.expireAt <= request.time + duration.value(120, 's'))
+        );
+      allow delete: if request.auth != null
+        && (reportId == request.auth.uid + '_manual' || reportId == request.auth.uid + '_automatic');
     }
+    // Legacy per-user history and legacy reports are intentionally inaccessible.
+    // Admin must delete existing legacy data separately.
   }
 }
