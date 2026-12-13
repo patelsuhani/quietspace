@@ -1,51 +1,60 @@
-# QuietSpace
+# QuietSpace — CIS 3990 final project
 
-A cross-platform quiet study space indicator. The current app lets people join a room code, anonymously share a **manual** quiet/moderate/busy assessment, and see a live room consensus. An experimental opt-in native sensing mode also classifies microphone audio on device.
+**Team:** Suhani Patel and Anika Basu · University of Pennsylvania · Fall 2026
 
-## Setup
+QuietSpace helps students choose study spaces based on **what the room sounds like**, not a universal definition of quiet. The primary output is a recent acoustic profile (conversation, ventilation/hum, traffic, typing/writing, music and intermittent sounds). Quiet/moderate/busy is a secondary, subjective or heuristic summary.
 
-1. Use Node 24.12 or newer in a version supported by Expo SDK 58 (Node 26 is available on this Mac at /opt/homebrew/bin/node), then run `npm ci` in `app`.
-2. Create a Firebase project and register a web app. Enable Anonymous authentication and create a Cloud Firestore database.
-3. Copy `app/.env.example` to `app/.env` and fill in the web app's Firebase configuration. Expo public variables are bundled into the client; these values are not secrets.
-4. Publish the rules in `app/firestore.rules` to the Firestore database before using shared data. Every authenticated user who knows a room code can read its reports; room codes are not access controls. The rules limit writes to the authenticated user's own report and validate the payload.
-5. Run `npx expo start` in `app`. Open in Expo Go or use `npx expo run:ios` on a Mac with Xcode and an available simulator. Physical iOS builds require appropriate Apple signing and a connected device.
+## Project status (December 13, 2026)
 
-Each anonymous user has one current report per room. The live consensus uses reports from the last 30 minutes, with ties shown as mixed. Explore also displays all-time contribution totals: each manual response and each completed sensing session with an agreed result counts once. The last existing report per user is retained as a legacy contribution; older reports that were overwritten cannot be recovered. History stores the condition, timestamp and anonymous user identifier, and is retained until removed by an administrator. Anonymous accounts are session-scoped on native platforms in this initial implementation. Deploy the updated `app/firestore.rules` before using the history feature, and verify Firebase configuration and multi-device behavior against the team's project.
+The updated native iPhone development build was successfully run by a team member: speech increased the local conversation detection frequency, and the Explore page on a Windows laptop received the iPhone's acoustic updates through Firestore. Two independent browser sessions also passed manual contribution, consensus and withdrawal checks, including inspection of the database. These are functional observations, not accuracy or latency benchmarks. The submitted prototype is intended for foreground, explicitly initiated sensing only; background sensing is off by default. An experimental iOS opt-in remains in the code but is not supported as a validated feature. The tester observed sensing stop on leaving the app. Android has not been validated.
 
-## Experimental sensing and research
+See [evaluation protocol and evidence status](docs/evaluation.md) for reproducible experiments, results to date and outstanding measurements.
 
-The native app has opt-in microphone capture and the TensorFlow Lite YAMNet audio-event model. Raw audio stays in memory and is not saved or uploaded. Each sampled window produces results for four experimental baselines: RMS amplitude, peak amplitude, YAMNet speech score, and YAMNet event score. The selected result is sampled about every five seconds. A report is shared at most every 30 seconds when at least three recent samples are available and at least 60% agree; samples older than 35 seconds are discarded. This experimental temporal consensus is distinct from the older laptop experiment’s five-second window. These are exploratory heuristics, not calibrated decibel measurements or validated predictions of study-space comfort. All four baselines share the same input window; the YAMNet inference time is common to them, the CSV records the total classification duration and each baseline’s separate decision time. The two YAMNet baselines additionally share the separately recorded model inference cost; RMS and peak do not inherently require YAMNet.
+## Install and run
 
-Research Mode can save observations locally when explicitly enabled. Each row includes the four outputs, the selected baseline’s temporal consensus (blank if there is no agreement), an optional observer label, inference, combined and individual classification times, amplitude and YAMNet summary features, battery level and state, app state, and input sample rate. No audio, room code, or account ID is logged. CSV exports are created in the app cache and shared only when the user chooses an action in the share sheet; local research observations remain in the app's document storage until the app data is removed. Battery percentages are coarse and cannot by themselves measure energy use or isolate the app's impact.
+1. Install a Node version supported by Expo SDK 58. From `app`, run `npm ci`.
+2. Create a Firebase project, register a web app, enable Anonymous authentication and create a Firestore database. Copy `app/.env.example` to `app/.env` and populate the project's public configuration variables. Do not commit your local environment file.
+3. Deploy `app/firestore.rules` to the intended Firebase project before testing sharing. These rules use a **new liveReports collection** and block the legacy reports/history paths. Use a separate test project or coordinate migration with both teammates; deploying the new rules breaks the old app's sharing.
+4. Web: `npx expo start --web`. Web supports manual contributions and viewing profiles, not automatic sensing.
+5. Native: on a Mac run `npx expo run:ios --device` with a signed, connected iPhone. Use `npx expo start --dev-client` for subsequent compatible development builds. Expo Go does not contain the required TensorFlow Lite runtime. Android is not yet validated. Expo Doctor may flag the TFLite library as untested on New Architecture; this is not a successful runtime test.
 
-On iOS, Research Mode offers an opt-in experimental background setting that must be selected before starting the microphone. The iOS background recording capability is configured; actual streaming, JavaScript inference and network delivery in the background are subject to operating-system interruptions and require physical-device validation. Android background sensing is not enabled by the interface. Without the opt-in, sensing stops when the app leaves the foreground. Close the room or tap Stop sensing to end capture.
+## Sensing and research design
 
-### Build and run
+Opt-in microphone capture is converted to mono and resampled to 16 kHz. Approximately every 5 seconds, a contiguous 15,600-sample (0.975 s) window is passed to the bundled pretrained YAMNet TensorFlow Lite model. No raw audio is saved or uploaded by this code. Model and labels originate from the TensorFlow Lite Support audio classifier test assets (Apache 2.0). The model has 521 output classes; no model training or fine-tuning was performed by the team.
 
-This feature requires a native development build: Expo Go does not include the TensorFlow Lite module. After installing dependencies, regenerate the iOS native project if needed and run `npx expo run:ios --device` with Xcode signing configured. Native dependencies changed, so an existing development build must be rebuilt. Run `npx expo start --dev-client` for subsequent sessions. The YAMNet model and labels are from the [TensorFlow Lite Support repository](https://github.com/tensorflow/tflite-support/tree/master/tensorflow_lite_support/metadata/python/tests/testdata/audio_classifier), under the Apache 2.0 license.
+Six sound groups use maximum scores across related labels, allowing simultaneous detections. Each initially uses a 0.30 cutoff. Across up to five recent windows (minimum three; discard after 35 seconds), the app reports the fraction of windows detecting each group. This is NOT the fraction of elapsed time, a sound source's loudness, or a calibrated probability. Missing detection is not proof of absence. Overall dBFS comes from RMS energy across windows, clipped to [-100,0]; it is relative to digital full scale, not physical dB SPL. Across devices, equal-weight mean detection frequencies and the range of dBFS are displayed.
 
-### Suggested experiment
+Five exploratory overall classifiers use the same window: RMS, peak, YAMNet speech, YAMNet events, and a hybrid of RMS and selected sound group scores. The optional overall classification is temporally smoothed using 60% agreement. The acoustic profile is shared even when no overall summary agrees. These heuristics do not represent universal study preferences. The current implementation always runs YAMNet even when RMS/peak is selected, so decision timings alone do not measure intensity-only system resource usage.
 
-1. On each physical phone, join the same room. In Research Mode select a baseline, enable observation logging, and optionally set an observer label. Start sensing in Explore or Contribute. Change the observer label when the environment changes. Confirm that another device sees the selected result; note when it appears.
-2. Capture multiple labeled windows in quiet, moderate and busy settings. Repeat conditions and devices, record the environment and any interruptions separately, and export CSV files through Research Mode. Use representative data to calibrate thresholds; observer labels are subjective and should not be treated as ground truth without an agreed protocol.
-3. For background testing on iOS, enable the background option before starting, lock the device for a measured interval, then return and export. Inspect timestamps, `app_state`, and the other phone's updates for gaps. The setting requests background capture; it does not guarantee uninterrupted inference or delivery.
-4. For a battery comparison, collect long sessions with logging enabled under matched conditions, once with sensing and once with an appropriate idle baseline. Note start and end times, battery state, charging, screen brightness, network conditions and device model. The current logger only records while sensing; record idle control readings separately. Battery readings are approximate and should not be presented as power measurements.
-5. On a Mac, summarize each exported CSV and create an SVG chart:
+## Privacy and deployment
 
-   ```sh
-   cd app
-   python3 scripts/research_summary.py /path/to/quietspace-research.csv --output results.svg
-   ```
+Firebase anonymous authentication requires no personal email or name. Room codes are discovery keys, not access controls: authenticated clients can read room reports, which include pseudonymous document identifiers. Do not claim complete anonymity or resistance to tracking by a malicious viewer. Rules constrain writes to each authenticated user's report and validate allowed fields and ranges. Only the derived acoustic profile, optional overall condition, source and timestamps are shared; manual reports contain no profile.
 
-The script reports counts, median YAMNet and individual classifier times when available, and compares outputs with any observer labels. For new labeled exports, `python3 scripts/calibrate.py /path/to/quietspace-research.csv --test-session SESSION_ID` proposes thresholds for all four baselines using one session as a holdout; do not deploy them without independent device and environment validation. It does not produce experimental conclusions until real device data is collected. For battery experiments, compare readings within the same session and use externally recorded idle controls. No multi-device, battery, or background experiment results are included in this repository.
+Automatic updates are sent at most once every 30 seconds after a profile becomes available. The UI expires automatic reports after 90 seconds and manual reports after 15 minutes; the client refreshes its clock every five seconds. Stop sensing and leaving the room attempt withdrawal, with expiration as fallback. No new per-user contribution history is collected. The classroom Spark deployment does not have server-side TTL deletion configured. If billing and project policy permit in a future deployment, configure Firestore TTL on collection group `liveReports`, field `expireAt`. TTL deletion is asynchronous, not immediate; expired documents can remain stored and accessible to authenticated clients until deleted. Separately review and delete legacy `reports` and `history` documents with administrator access if appropriate. Changing rules does not erase data. Do not deploy destructive data cleanup without authorization. Client clock skew and offline writes can affect reporting; rules bound expiration. These measures reduce retention, not eliminate tracking risk.
 
-### Summarize the existing baseline trial log
+Research logging is optional, local and includes timestamps, session IDs, labels, scores, classifier outputs, battery level/state, app state and timings. No audio, room code or account ID is logged. CSVs are exported only via the share sheet. Local logs persist until app data is removed; handle exports as research data. Obtain appropriate participant/bystander consent and use controlled settings.
 
-The team's laptop baseline workbook export has a different format from the app's research CSV. Its descriptive results and data-quality flags can be reproduced with:
+## Validation
+
+From `app`:
 
 ```sh
-cd app
-python3 scripts/baseline_summary.py "/path/to/Baseline Trials.csv"
+node --test tests/classifiers.test.mjs
+npx tsc --noEmit
+npm run lint
+npx expo-doctor
 ```
 
-Those laptop trial summaries cannot calibrate the current iPhone/YAMNet classifiers because they do not contain the necessary per-window features. Calibration suggestions from new app exports are not applied automatically.
+Synthetic tests validate logic, not real-world accuracy. For each controlled condition, start a new sensing session, enable Research Mode logging and sound labels, choose all present sound categories (none for labeled negatives), and optionally label overall condition. Return to Explore/Contribute to start capture; Research settings are retained while switching tabs. Collect multiple sessions with quiet, fan/AC, typing, conversation, traffic playback, music, transient sounds and overlapping combinations. Stop between sessions. Keep labels consistent; use separate calibration and held-out sessions that each contain positive and negative examples for sound groups and all three overall conditions if testing the overall classifiers. Export CSV; cumulative exports are deduplicated by session and timestamp.
+
+```sh
+python scripts/calibrate.py quietspace-research.csv --list-sessions
+python scripts/calibrate.py quietspace-research.csv --test-session SESSION_ID --output calibration-results.json
+python scripts/research_summary.py quietspace-research.csv --output quietspace-results.svg --json quietspace-summary.json
+```
+
+Repeat `--test-session` to reserve multiple sessions. Both scripts accept multiple CSV paths. Calibration chooses thresholds using calibration data only and reports metrics on held-out data, including support and confusion counts. It does not change the app automatically. Do not use the holdout to repeatedly tune thresholds; reserve a new test set if doing so. The summary is descriptive across all exported rows; it is not independent test accuracy. No raw mobile research CSV, measured accuracy, measured inference timings, or battery results are included. Thresholds remain the original exploratory defaults until a documented calibration and independent evaluation are available.
+
+Verify multi-device communication by joining the same room from a contributor iPhone and another viewer device; check profiles, conflicting reports, different room codes, stop/leave withdrawal and expiration. For the foreground-only project scope, leave experimental background sensing disabled and verify that capture stops on app exit. Do not present background capture as supported; a future opt-in implementation would need explicit consent, persistent indicators, withdrawal controls and device testing. Android background sensing is not enabled. For battery comparison record matched idle and sensing sessions separately with consistent brightness, charging state, device and network; export logs. Battery readings are coarse and not energy measurements.
+
+The earlier laptop threshold/sliding-window experiments remain distinct from this mobile app. The original workbook can be analyzed using `python scripts/baseline_summary.py "Baseline Trials.csv"`. Do not use those trials to calibrate mobile YAMNet thresholds or claim mobile accuracy.
