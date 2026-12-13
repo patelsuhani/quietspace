@@ -32,7 +32,9 @@
         }
       ],
       "react-native-fast-tflite",
-      "expo-sharing"
+      "expo-sharing",
+      "expo-asset",
+      "expo-status-bar"
     ]
   }
 }
